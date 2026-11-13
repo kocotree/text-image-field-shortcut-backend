@@ -34,6 +34,8 @@ from services.state import build_state_store
 
 logger = logging.getLogger(__name__)
 
+_EASYROUTER_MAX_REFERENCE_BYTES = 15 * 1024 * 1024
+
 TProviderResult = TypeVar("TProviderResult", ImageProviderResult, TextProviderResult)
 
 
@@ -172,6 +174,10 @@ class FailoverRouter:
             attempts=attempts,
             errors=errors,
             request_id=request.request_id,
+            max_reference_bytes=max(
+                (reference.content_length for reference in request.reference_images),
+                default=0,
+            ),
         )
         return ImageRouteResult(
             provider_result=result,
@@ -229,6 +235,7 @@ class FailoverRouter:
         attempts: list[RouteAttempt],
         errors: list[ProviderError],
         request_id: str,
+        max_reference_bytes: int = 0,
     ) -> TProviderResult:
         provider_names = [self._configuration.primary_provider]
         if self._settings.fallback_enabled:
@@ -263,6 +270,41 @@ class FailoverRouter:
             fallback_trigger_category = (
                 str(errors[-1].category) if provider_index > 0 and errors else ""
             )
+
+            if (
+                provider_name == "easyrouter"
+                and provider_model.startswith("gemini-")
+                and max_reference_bytes > _EASYROUTER_MAX_REFERENCE_BYTES
+            ):
+                errors.append(
+                    ProviderError(
+                        provider=provider_name,
+                        category=ErrorCategory.CAPABILITY,
+                        message="单张参考图超过 EasyRouter 的 15 MiB URL 读取限制。",
+                        retryable=True,
+                        counts_toward_circuit=False,
+                    )
+                )
+                attempts.append(
+                    RouteAttempt(
+                        provider=provider_name,
+                        provider_model=provider_model,
+                        attempt=0,
+                        success=False,
+                        elapsed_ms=0.0,
+                        error_category=ErrorCategory.CAPABILITY,
+                    )
+                )
+                logger.info(
+                    "provider.route.reference_size_skipped: %s",
+                    {
+                        "requestId": request_id,
+                        "provider": provider_name,
+                        "maxReferenceBytes": max_reference_bytes,
+                        "limitBytes": _EASYROUTER_MAX_REFERENCE_BYTES,
+                    },
+                )
+                continue
 
             circuit_admission_state = CircuitState.CLOSED
             if self._circuit_breaker:
@@ -397,7 +439,7 @@ class FailoverRouter:
                                 public_model,
                                 request_id,
                             )
-                        else:
+                        elif fallback_trigger_category != ErrorCategory.CAPABILITY:
                             self._event_reporter.on_fallback_used(
                                 self._configuration.primary_provider,
                                 provider_name,

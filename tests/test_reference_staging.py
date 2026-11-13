@@ -150,6 +150,10 @@ class ReferenceImageStagingTestCase(unittest.TestCase):
             storage.close.assert_called_once_with()
             self.assertIsNone(uploaded_file.storage)
             self.assertEqual(len(staged_request.reference_images), 1)
+            self.assertEqual(
+                staged_request.reference_images[0].content_length,
+                len(image_bytes),
+            )
 
         storage.close.assert_called_once_with()
 
@@ -195,6 +199,10 @@ class ReferenceImageStagingTestCase(unittest.TestCase):
                 self.assertEqual(
                     staged_request.reference_images[0].url,
                     temporary_object.signed_url,
+                )
+                self.assertEqual(
+                    staged_request.reference_images[0].content_length,
+                    len(fetched.body),
                 )
                 temporary_reference_store.return_value.delete_many.assert_not_called()
 

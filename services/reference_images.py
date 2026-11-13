@@ -135,6 +135,7 @@ def stage_reference_images(
                         ReferenceImageInfo(
                             url=uploaded.signed_url,
                             mime_type=uploaded.mime_type,
+                            content_length=len(body),
                         )
                     )
                 finally:
@@ -154,6 +155,7 @@ def stage_reference_images(
                     ReferenceImageInfo(
                         url=uploaded.signed_url,
                         mime_type=uploaded.mime_type,
+                        content_length=len(body),
                     )
                 )
                 body = b""

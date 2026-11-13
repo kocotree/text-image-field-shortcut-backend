@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from services.domain.errors import (
     ErrorCategory,
@@ -9,7 +9,11 @@ from services.domain.errors import (
     provider_error_from_status,
 )
 from services.domain.provider import ImageProviderResult, TextProviderResult
-from services.domain.requests import GenerateImageRequest, UnderstandImageRequest
+from services.domain.requests import (
+    GenerateImageRequest,
+    ReferenceImageInfo,
+    UnderstandImageRequest,
+)
 from services.model_registry import load_model_registry
 from services.response_normalizer import NormalizedGeneratedAsset, NormalizedModelResult
 from services.routing import FailoverExhaustedError, FailoverRouter
@@ -221,6 +225,88 @@ class FailoverRouterTestCase(unittest.TestCase):
         self.assertIsNot(reported_error, primary_error)
         self.assertIsNone(reported_error.cause)
         self.assertIsNone(reported_error.__traceback__)
+
+    def test_reference_size_routes_by_individual_image_bytes(self) -> None:
+        limit = 15 * 1024 * 1024
+        cases = (
+            ([], "easyrouter"),
+            ([limit - 1], "easyrouter"),
+            ([limit], "easyrouter"),
+            ([limit // 2 + 1, limit // 2 + 1], "easyrouter"),
+            ([1, limit + 1], "openrouter"),
+        )
+        for sizes, expected_provider in cases:
+            with self.subTest(sizes=sizes):
+                request = _build_request()
+                request.reference_images = [
+                    ReferenceImageInfo(
+                        url="https://bucket.example/reference.png?signature=secret",
+                        mime_type="image/png",
+                        content_length=size,
+                    )
+                    for size in sizes
+                ]
+                result = _image_result(
+                    expected_provider,
+                    "gemini-3.1-flash-image",
+                    self.registry.provider_model(
+                        "gemini-3.1-flash-image", expected_provider
+                    ),
+                )
+                primary = FakeProvider(
+                    "easyrouter", [result] if expected_provider == "easyrouter" else []
+                )
+                fallback = FakeProvider(
+                    "openrouter", [result] if expected_provider == "openrouter" else []
+                )
+                breaker = Mock()
+                breaker.before_call.return_value = CircuitState.CLOSED
+                reporter = CollectingEventReporter()
+                router = FailoverRouter(
+                    _build_settings(),
+                    self.registry,
+                    {"easyrouter": primary, "openrouter": fallback},
+                    breaker,
+                    reporter,
+                )
+
+                routed = router.generate_image(request)
+
+                self.assertEqual(routed.provider_result.provider, expected_provider)
+                self.assertEqual(routed.fallback_used, expected_provider == "openrouter")
+                self.assertEqual(len(primary.calls), int(expected_provider == "easyrouter"))
+                self.assertEqual(len(fallback.calls), int(expected_provider == "openrouter"))
+                breaker.before_call.assert_called_once_with(
+                    expected_provider, "image_generation"
+                )
+                breaker.record_failure.assert_not_called()
+                if expected_provider == "openrouter":
+                    self.assertEqual(routed.attempts[0].attempt, 0)
+                    self.assertEqual(reporter.events, [])
+
+    def test_large_reference_with_fallback_disabled_does_not_call_providers(self) -> None:
+        request = _build_request()
+        request.reference_images = [
+            ReferenceImageInfo(
+                url="https://bucket.example/reference.png",
+                mime_type="image/png",
+                content_length=15 * 1024 * 1024 + 1,
+            )
+        ]
+        primary = FakeProvider("easyrouter", [])
+        fallback = FakeProvider("openrouter", [])
+        router = FailoverRouter(
+            _build_settings(fallback_enabled=False),
+            self.registry,
+            {"easyrouter": primary, "openrouter": fallback},
+        )
+
+        with self.assertRaises(ProviderError) as raised:
+            router.generate_image(request)
+
+        self.assertEqual(raised.exception.category, ErrorCategory.CAPABILITY)
+        self.assertEqual(primary.calls, [])
+        self.assertEqual(fallback.calls, [])
 
     def test_fallback_receives_a_fresh_provider_timeout(self) -> None:
         primary_error = ProviderError(

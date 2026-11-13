@@ -86,6 +86,8 @@ Gunicorn 的 worker 静默超时为 `660` 秒，作为主备服务商各 `300` �
 
 EasyRouter 返回 `URL_UNREACHABLE` 或 `UNREACHABLE_CONNECT_TIMEOUT` 时，服务将其识别为临时的参考图连接故障并进入 OpenRouter 兜底。其他 HTTP 400 参数错误仍按不可重试错误处理。
 
+两个生图接口均记录暂存参考图的实际字节数。任意单张参考图大于 `15 MiB`（`15,728,640` 字节）时，服务跳过 EasyRouter，直接通过 OpenRouter 的 Base64 链路生成；恰好达到该值时仍走常规主备路由，多张参考图按单张大小判断。此路径需要 `FALLBACK_ENABLED=true` 和有效的 OpenRouter 配置，关闭兜底时大图请求返回 HTTP 400。按大小跳过 EasyRouter 不计入其熔断或故障恢复告警，`provider.route.reference_size_skipped` 日志记录大小和阈值。大图 Base64 上传仍受现有 HTTP 写入超时限制。
+
 ## 日志
 
 生产环境使用 `LOG_LEVEL=INFO` 时，每个成功业务请求记录接收和完成两条汇总日志。完成日志包含模型、服务商、兜底状态、图片数量和总耗时。图片生成接口还会记录 `queued`、`queuedImageCount` 和 `maxQueueWaitMs`；任务无法立即获得并发名额时即视为排队。单张生成、响应解析和 OSS 上传等逐项明细使用 `DEBUG` 级别，仅在排查问题时通过 `LOG_LEVEL=DEBUG` 开启。服务商失败、熔断状态变化和最终请求失败继续使用 `WARNING` 或 `ERROR`。

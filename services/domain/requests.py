@@ -31,6 +31,7 @@ class ReferenceImageInfo:
 
     url: str
     mime_type: str
+    content_length: int = 0
 
 
 @dataclass

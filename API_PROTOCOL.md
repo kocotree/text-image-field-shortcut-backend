@@ -96,6 +96,7 @@ GPT Image 2 的 aspectRatio 到 size 映射：
 - 支持多张参考图
 - URL 和上传文件可以混用
 - 总参考图数量上限为 `14`
+- `/api/process-image` 和 `/api/generate-image` 按单张原图实际字节数选择服务商：任意单张大于 `15 MiB`（`15,728,640` 字节）时跳过 EasyRouter，通过 OpenRouter 的 Base64 链路生成；恰好 `15 MiB` 或多张合计超过该值时按常规主备顺序处理。该路径需要启用 `FALLBACK_ENABLED=true` 并配置 OpenRouter 模型映射与密钥；关闭兜底时，大图请求返回 HTTP 400。
 - 服务端会把参考图暂存为私有 OSS 对象；EasyRouter 接收短期签名 URL，OpenRouter 接收后端读取临时对象后生成的 Base64 Data URL
 - 同一批并发生成和服务商回退复用相同的临时参考图对象
 - EasyRouter 临时无法连接参考图地址时自动进入 OpenRouter 兜底
