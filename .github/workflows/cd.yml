@@ -1,99 +1,93 @@
-name: CD
-
+name: Verify and release image service
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Publish and upgrade the platform instance during a quiet window
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  packages: write
-
-env:
-  REGISTRY: ghcr.io
-  SERVICE_NAME: ${{ vars.SERVICE_NAME || 'backend' }}
+concurrency:
+  group: text-image-platform
+  cancel-in-progress: false
 
 jobs:
-
-  build-and-push:
-    name: Build and push to ghcr
+  build:
+    if: github.repository == 'kocotree/text-image-field-shortcut-backend' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ghcr.io/kocotree/text-image-field-shortcut-backend:sha-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set image tag
-        id: image-tag
-        run: |
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=manual-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          registry: ${{ env.REGISTRY }}
+          persist-credentials: false
+      - name: Build and run offline checks
+        run: |
+          sh -n scripts/release-platform.sh
+          docker build --label org.opencontainers.image.source=https://github.com/kocotree/text-image-field-shortcut-backend -t "$TAG" .
+          docker run --rm --network=none --user 65532:65532 --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --tmpfs /tmp:mode=1777,size=16m \
+            -v "$PWD/tests:/app/tests:ro" "$TAG" sh -ec '
+            ./.venv/bin/gunicorn -c gunicorn.py --no-control-socket --check-config main:app
+            ./.venv/bin/gunicorn -c gunicorn.py --no-control-socket --check-config api.routes.attachments:app
+            ./.venv/bin/python -B -m unittest discover -s tests -v'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        if: inputs.deploy
+        with:
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}:latest
-            ${{ env.REGISTRY }}/${{ github.repository }}:${{ steps.image-tag.outputs.tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
+      - name: Push the tested image
+        if: inputs.deploy
+        id: publish
+        run: |
+          set -euo pipefail
+          result=$(docker push "$TAG")
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' <<< "$result" | tail -1)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
   deploy:
-    name: Deploy to server
+    if: inputs.deploy && needs.build.outputs.digest != ''
+    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: build-and-push
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Copy compose file to server
-        uses: appleboy/scp-action@v1.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: docker-compose.yaml
-          target: ${{ vars.DEPLOY_DIR }}
-
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
+          persist-credentials: false
+      - name: Require the platform SSH configuration
         env:
-          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          READY: ${{ secrets.KOCOTREE_SSH_PRIVATE_KEY != '' && vars.SSH_HOST != '' && vars.SSH_PORT != '' && vars.SSH_USERNAME == 'deploy' && vars.SSH_HOST_FINGERPRINT != '' }}
+        run: test "$READY" = true
+      - uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345
         with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: GHCR_USERNAME,GHCR_READ_TOKEN
+          host: ${{ vars.SSH_HOST }}
+          port: ${{ vars.SSH_PORT }}
+          username: ${{ vars.SSH_USERNAME }}
+          key: ${{ secrets.KOCOTREE_SSH_PRIVATE_KEY }}
+          fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+          source: compose.platform.yaml,scripts/release-platform.sh
+          target: /opt/apps/text-image-field-shortcut/.incoming
+      - uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
+        env:
+          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
+        with:
+          host: ${{ vars.SSH_HOST }}
+          port: ${{ vars.SSH_PORT }}
+          username: ${{ vars.SSH_USERNAME }}
+          key: ${{ secrets.KOCOTREE_SSH_PRIVATE_KEY }}
+          fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+          envs: IMAGE_DIGEST
+          command_timeout: 8m
           script: |
-            set -e
-
-            printf '%s' "$GHCR_READ_TOKEN" | docker login ghcr.io \
-              --username "$GHCR_USERNAME" \
-              --password-stdin
-
-            cd "${{ vars.DEPLOY_DIR }}"
-            docker compose pull ${{ env.SERVICE_NAME }}
-            docker compose up -d --remove-orphans ${{ env.SERVICE_NAME }}
-            docker image prune -f
+            set -eu
+            cd /opt/apps/text-image-field-shortcut
+            flock -n . sh .incoming/scripts/release-platform.sh
