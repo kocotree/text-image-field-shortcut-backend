@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -74,7 +75,7 @@ class ModelRegistryTestCase(unittest.TestCase):
         self.assertTrue(registry.supports(public_model, "reference_image"))
 
     def test_invalid_duplicate_alias_is_rejected(self) -> None:
-        config_path = Path("tests/.provider-config-invalid.json")
+        config_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "invalid.json"
         config_path.write_text(
             json.dumps(
                 {

@@ -19,3 +19,6 @@ wheels/
 .codegraph/
 .DS_Store
 .ruff_cache
+.env.platform
+.env.storage
+.release

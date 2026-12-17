@@ -1,0 +1,15 @@
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!main.py
+!gunicorn.py
+!services/
+!services/**
+!api/
+!api/**
+!config/
+!config/**
+**/__pycache__/
+**/*.pyc
+**/.env*

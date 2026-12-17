@@ -1,0 +1,113 @@
+name: text-image-field-shortcut
+services:
+  backend:
+    image: ${IMAGE_RELEASE:?set IMAGE_RELEASE to a verified image}
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    env_file:
+      - path: .env.platform
+        format: raw
+      - path: .env.storage
+        format: raw
+      - path: .env
+        format: raw
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    command:
+      - ./.venv/bin/gunicorn
+      - -c
+      - gunicorn.py
+      - --no-control-socket
+      - --access-logformat
+      - "%(h)s %(m)s %(s)s %(L)s"
+      - main:app
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g
+    pids_limit: 128
+    stop_grace_period: 12m
+    healthcheck:
+      test: ["CMD", "python", "-S", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:5000/health', timeout=3).read()"]
+      start_period: 15s
+      interval: 30s
+      timeout: 5s
+      retries: 4
+    networks: [traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik
+      traefik.http.routers.text-image-field-shortcut.rule: "Host(`text-image-field-shortcut.kktree.cn`)"
+      traefik.http.routers.text-image-field-shortcut.entrypoints: websecure
+      traefik.http.routers.text-image-field-shortcut.tls: "true"
+      traefik.http.routers.text-image-field-shortcut.tls.certresolver: letsencrypt
+      traefik.http.routers.text-image-field-shortcut.service: text-image-field-shortcut
+      traefik.http.services.text-image-field-shortcut.loadbalancer.server.port: "5000"
+  media:
+    image: ${IMAGE_RELEASE:?set IMAGE_RELEASE to a verified image}
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    env_file:
+      - path: .env.platform
+        format: raw
+      - path: .env.storage
+        format: raw
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    command:
+      - ./.venv/bin/gunicorn
+      - -c
+      - gunicorn.py
+      - --no-control-socket
+      - --threads=24
+      - --access-logformat
+      - "%(h)s %(m)s %(s)s %(L)s"
+      - api.routes.attachments:app
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-S", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:5000/health', timeout=3).read()"]
+      start_period: 15s
+      interval: 30s
+      timeout: 5s
+      retries: 4
+    networks: [traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik
+      traefik.http.routers.text-image-media.rule: "Host(`text-image-field-shortcut.kktree.cn`) && (PathPrefix(`/attachments/`) || PathPrefix(`/references/`))"
+      traefik.http.routers.text-image-media.entrypoints: websecure
+      traefik.http.routers.text-image-media.tls: "true"
+      traefik.http.routers.text-image-media.tls.certresolver: letsencrypt
+      traefik.http.routers.text-image-media.service: text-image-media
+      traefik.http.services.text-image-media.loadbalancer.server.port: "5000"
+  cleanup:
+    image: ${IMAGE_RELEASE:?set IMAGE_RELEASE to a verified image}
+    pull_policy: never
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 16
+    env_file:
+      - path: .env.platform
+        format: raw
+      - path: .env.storage
+        format: raw
+    command: [".venv/bin/python", "-B", "-m", "services.cleanup_references"]
+    labels:
+      traefik.enable: "false"
+networks:
+  traefik:
+    external: true

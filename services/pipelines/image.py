@@ -324,7 +324,6 @@ def process_image_request(
                 "requestId": request_data.request_id,
                 "assetIndex": item.index,
                 "assetCount": len(generated_items),
-                "objectKey": upload_result.object_key,
             },
         )
     oss_urls = [item.object_url for item in upload_results]

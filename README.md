@@ -96,6 +96,10 @@ EasyRouter 返回 `URL_UNREACHABLE` 或 `UNREACHABLE_CONNECT_TIMEOUT` 时，服�
 
 带参考图的生成请求额外记录 `image.reference.oss.upload.completed` 和 `image.reference.oss.cleanup.completed` 两条批次汇总 INFO 日志，分别包含上传数量、总字节数、耗时以及主动删除结果。日志不会包含签名 URL、URL 查询参数或图片内容。
 
+## 平台部署
+
+生产环境使用[平台部署说明](docs/platform.md)。下方为旧版 OSS 环境的 Docker 操作，保留用于回退。
+
 ## Docker
 构建
 ```bash

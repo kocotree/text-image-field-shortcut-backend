@@ -13,6 +13,7 @@ import alibabacloud_oss_v2 as oss
 from services.response_normalizer import NormalizedGeneratedAsset
 from services.http import build_asset_fetcher
 from services.settings import AppSettings
+from services.s3_store import S3Store, published_asset
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class TemporaryReferenceCleanupResult:
 class TemporaryReferenceStore:
     """管理参考图的私有临时上传、签名访问和主动删除。"""
 
-    def __init__(self, settings: AppSettings, client: oss.Client | None = None) -> None:
+    def __init__(self, settings: AppSettings, client: oss.Client | S3Store | None = None) -> None:
         """创建临时参考图存储器。
 
         参数：
@@ -196,7 +197,9 @@ def _guess_safe_extension(mime_type: str) -> str:
     return normalized if normalized.startswith(".") and len(normalized) <= 10 else ".bin"
 
 
-def create_oss_client(settings: AppSettings) -> oss.Client:
+def create_oss_client(settings: AppSettings) -> oss.Client | S3Store:
+    if settings.oss.backend == "s3":
+        return S3Store(settings.oss)
     credentials_provider = oss.credentials.EnvironmentVariableCredentialsProvider()
     cfg = oss.config.load_default()
     cfg.credentials_provider = credentials_provider
@@ -262,7 +265,11 @@ def resolve_asset_bytes(settings: AppSettings, asset: NormalizedGeneratedAsset) 
 
 def upload_asset_to_oss(settings: AppSettings, asset: NormalizedGeneratedAsset) -> OssUploadResult:
     file_name = _resolve_file_name(asset)
-    object_key = build_object_key(settings.oss.bucket_prefix, file_name)
+    if settings.oss.backend == "s3":
+        object_key, object_url = published_asset(settings.oss, file_name)
+    else:
+        object_key = build_object_key(settings.oss.bucket_prefix, file_name)
+        object_url = build_object_url(settings.oss.bucket_name, settings.oss.endpoint, object_key)
     body = resolve_asset_bytes(settings, asset)
 
     logger.debug(
@@ -270,7 +277,6 @@ def upload_asset_to_oss(settings: AppSettings, asset: NormalizedGeneratedAsset) 
         {
             "bucketName": settings.oss.bucket_name,
             "endpoint": settings.oss.endpoint,
-            "objectKey": object_key,
             "assetType": asset.asset_type,
             "sourceKind": asset.source_kind,
             "mimeType": asset.mime_type,
@@ -295,7 +301,7 @@ def upload_asset_to_oss(settings: AppSettings, asset: NormalizedGeneratedAsset) 
         endpoint=settings.oss.endpoint,
         region=settings.oss.region,
         object_key=object_key,
-        object_url=build_object_url(settings.oss.bucket_name, settings.oss.endpoint, object_key),
+        object_url=object_url,
         etag=getattr(result, "etag", ""),
         request_id=getattr(result, "request_id", ""),
     )
@@ -304,8 +310,6 @@ def upload_asset_to_oss(settings: AppSettings, asset: NormalizedGeneratedAsset) 
         "gemini.backend.oss.upload.success: %s",
         {
             "bucketName": upload_result.bucket_name,
-            "objectKey": upload_result.object_key,
-            "objectUrl": upload_result.object_url,
             "etag": upload_result.etag,
             "requestId": upload_result.request_id,
             "bodyLength": len(body),

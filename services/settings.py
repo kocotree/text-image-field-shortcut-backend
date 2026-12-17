@@ -49,6 +49,8 @@ class OssSettings:
     temporary_reference_prefix: str = "temp-references"
     temporary_url_ttl_seconds: int = 3600
     temporary_custom_domain: str = ""
+    backend: str = "oss"
+    public_origin: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,7 +152,20 @@ def get_app_settings() -> AppSettings:
     返回值：
         从环境变量解析得到的应用配置。
     """
-    oss_endpoint = normalize_endpoint(os.getenv("OSS_ENDPOINT", ""))
+    backend = os.getenv("IMAGE_STORAGE_BACKEND", "oss").strip().lower()
+    if backend not in ("s3", "oss"):
+        raise ValueError("Unsupported IMAGE_STORAGE_BACKEND")
+    s3 = backend == "s3"
+    origin = ""
+    if s3:
+        for name in ("S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY_ID",
+                     "S3_SECRET_ACCESS_KEY", "REFERENCE_SIGNING_KEY", "IMAGE_PUBLIC_ORIGIN", "OSS_BUCKET_FOLDER_PREFIX"):
+            if not os.getenv(name, "").strip().strip("/"):
+                raise ValueError(f"Missing {name}")
+        origin = normalize_custom_domain(os.environ["IMAGE_PUBLIC_ORIGIN"])
+        oss_endpoint = normalize_endpoint(normalize_custom_domain(os.environ["S3_ENDPOINT"]))
+    else:
+        oss_endpoint = normalize_endpoint(os.getenv("OSS_ENDPOINT", ""))
 
     max_connections = _read_positive_int("HTTP_MAX_CONNECTIONS", 16)
     max_keepalive_connections = _read_positive_int("HTTP_MAX_KEEPALIVE_CONNECTIONS", 8)
@@ -165,8 +180,10 @@ def get_app_settings() -> AppSettings:
     settings = AppSettings(
         oss=OssSettings(
             endpoint=oss_endpoint,
-            region=endpoint_to_region(oss_endpoint),
-            bucket_name=os.getenv("OSS_BUCKET_NAME", "").strip(),
+            backend=backend,
+            public_origin=origin,
+            region=os.environ["S3_REGION"] if s3 else endpoint_to_region(oss_endpoint),
+            bucket_name=os.environ["S3_BUCKET"] if s3 else os.getenv("OSS_BUCKET_NAME", "").strip(),
             bucket_prefix=_normalize_bucket_prefix(
                 os.getenv("OSS_BUCKET_FOLDER_PREFIX", "")
             ),
@@ -176,7 +193,7 @@ def get_app_settings() -> AppSettings:
             temporary_url_ttl_seconds=_read_positive_int(
                 "OSS_TEMP_URL_TTL_SECONDS", 3600
             ),
-            temporary_custom_domain=normalize_custom_domain(
+            temporary_custom_domain="" if s3 else normalize_custom_domain(
                 os.getenv("OSS_TEMP_CUSTOM_DOMAIN", "")
             ),
         ),
@@ -185,7 +202,7 @@ def get_app_settings() -> AppSettings:
                 timeout=provider_timeout,
                 max_connections=max_connections,
                 max_keepalive_connections=max_keepalive_connections,
-                trust_env=trust_env,
+                trust_env=_read_bool("PROVIDER_TRUST_ENV", trust_env),
             ),
             asset=HttpClientSettings(
                 timeout=HttpTimeoutSettings(
